@@ -10,5 +10,6 @@ dependencies = [
     "fastapi-users[sqlalchemy]>=15.0.3",
     "imagekitio>=4.2.0,<5.0.0",
     "python-dotenv>=1.2.1",
+    "streamlit>=1.52.2",
     "uvicorn[standard]>=0.40.0",
 ]
