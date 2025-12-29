@@ -5,5 +5,10 @@ description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
+    "aiosqlite>=0.22.1",
     "fastapi>=0.127.0",
+    "fastapi-users[sqlalchemy]>=15.0.3",
+    "imagekitio>=4.2.0,<5.0.0",
+    "python-dotenv>=1.2.1",
+    "uvicorn[standard]>=0.40.0",
 ]

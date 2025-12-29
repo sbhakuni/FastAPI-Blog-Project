@@ -1,6 +1,6 @@
-def main():
-    print("Hello from fastapi-blog-project!")
+import uvicorn
+from app.app import app  # adjust path if needed
 
 
 if __name__ == "__main__":
-    main()
+    uvicorn.run("app.app:app", host="0.0.0.0", port=8000, reload=True)
