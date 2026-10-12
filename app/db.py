@@ -28,6 +28,7 @@ class Post(Base):
     url = Column(String, nullable=False)
     file_type = Column(String, nullable=False)
     file_name = Column(String, nullable=False)
+    file_id = Column(String, nullable=True)  # null for posts created before this column existed
     created_at = Column(DateTime, default=datetime.utcnow)
     user = relationship("User", back_populates="posts")
 

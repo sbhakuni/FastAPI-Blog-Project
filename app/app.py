@@ -9,6 +9,8 @@ from fastapi import FastAPI
 from sqlalchemy import select
 from app.images import imagekit
 from imagekitio.models.UploadFileRequestOptions import UploadFileRequestOptions
+from imagekitio.exceptions.UnknownException import UnknownException
+import asyncio
 import shutil
 import os
 import tempfile
@@ -78,7 +80,8 @@ async def upload_file(
                 caption=caption,
                 url=upload_result.url,
                 file_type="video" if file.content_type.startswith("video/") else "image",
-                file_name=upload_result.name
+                file_name=upload_result.name,
+                file_id=upload_result.file_id
             )
 
             session.add(post)
@@ -149,7 +152,17 @@ async def delete_post(post_id: str, session: AsyncSession = Depends(get_async_se
         
         if post.user_id != user.id:
             raise HTTPException(status_code=403, detail="You don't have permission to delete this post")
-        
+
+        if post.file_id:
+            try:
+                await asyncio.to_thread(imagekit.delete_file, post.file_id)
+            except UnknownException as e:
+                # SDK has no 404 branch for delete, so a missing file surfaces as UnknownException
+                if e.response_metadata.http_status_code != 404:
+                    raise HTTPException(status_code=502, detail="Failed to delete media from ImageKit")
+            except Exception:
+                raise HTTPException(status_code=502, detail="Failed to delete media from ImageKit")
+
         await session.delete(post)
         await session.commit()
 
