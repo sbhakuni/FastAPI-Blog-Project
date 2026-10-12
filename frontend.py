@@ -78,6 +78,7 @@ def upload_page():
 
             if response.status_code == 200:
                 st.success("Posted!")
+                reset_feed()
                 st.rerun()
             else:
                 st.error("Upload failed!")
@@ -111,49 +112,80 @@ def create_transformed_url(original_url, transformation_params, caption=None):
     return f"{base_url}/tr:{transformation_params}/{file_path}"
 
 
+PAGE_SIZE = 10
+
+
+def reset_feed():
+    st.session_state.feed_posts = []
+    st.session_state.feed_offset = 0
+    st.session_state.feed_has_more = True
+
+
+def load_more_posts():
+    response = requests.get(
+        "http://localhost:8000/feed",
+        params={"limit": PAGE_SIZE, "offset": st.session_state.feed_offset},
+        headers=get_headers(),
+    )
+    if response.status_code != 200:
+        st.error("Failed to load feed")
+        st.session_state.feed_has_more = False
+        return
+    data = response.json()
+    st.session_state.feed_posts.extend(data["posts"])
+    st.session_state.feed_offset = data["next_offset"]
+    st.session_state.feed_has_more = data["has_more"]
+
+
 def feed_page():
     st.title("🏠 Feed")
 
-    response = requests.get("http://localhost:8000/feed", headers=get_headers())
-    if response.status_code == 200:
-        posts = response.json()["posts"]
+    if "feed_posts" not in st.session_state:
+        reset_feed()
+    if not st.session_state.feed_posts and st.session_state.feed_has_more:
+        load_more_posts()
 
-        if not posts:
-            st.info("No posts yet! Be the first to share something.")
-            return
+    posts = st.session_state.feed_posts
+    if not posts:
+        st.info("No posts yet! Be the first to share something.")
+        return
 
-        for post in posts:
-            st.markdown("---")
+    for post in posts:
+        st.markdown("---")
 
-            # Header with user, date, and delete button (if owner)
-            col1, col2 = st.columns([4, 1])
-            with col1:
-                st.markdown(f"**{post['email']}** • {post['created_at'][:10]}")
-            with col2:
-                if post.get('is_owner', False):
-                    if st.button("🗑️", key=f"delete_{post['id']}", help="Delete post"):
-                        # Delete the post
-                        response = requests.delete(f"http://localhost:8000/posts/{post['id']}", headers=get_headers())
-                        if response.status_code == 200:
-                            st.success("Post deleted!")
-                            st.rerun()
-                        else:
-                            st.error("Failed to delete post!")
+        # Header with user, date, and delete button (if owner)
+        col1, col2 = st.columns([4, 1])
+        with col1:
+            st.markdown(f"**{post['email']}** • {post['created_at'][:10]}")
+        with col2:
+            if post.get('is_owner', False):
+                if st.button("🗑️", key=f"delete_{post['id']}", help="Delete post"):
+                    # Delete the post
+                    response = requests.delete(f"http://localhost:8000/posts/{post['id']}", headers=get_headers())
+                    if response.status_code == 200:
+                        st.success("Post deleted!")
+                        reset_feed()
+                        st.rerun()
+                    else:
+                        st.error("Failed to delete post!")
 
-            # Uniform media display with caption overlay
-            caption = post.get('caption', '')
-            if post['file_type'] == 'image':
-                uniform_url = create_transformed_url(post['url'], "", caption)
-                st.image(uniform_url, width=300)
-            else:
-                # For videos: specify only height to maintain aspect ratio + caption overlay
-                uniform_video_url = create_transformed_url(post['url'], "w-400,h-200,cm-pad_resize,bg-blurred")
-                st.video(uniform_video_url, width=300)
-                st.caption(caption)
+        # Uniform media display with caption overlay
+        caption = post.get('caption', '')
+        if post['file_type'] == 'image':
+            uniform_url = create_transformed_url(post['url'], "", caption)
+            st.image(uniform_url, width=300)
+        else:
+            # For videos: specify only height to maintain aspect ratio + caption overlay
+            uniform_video_url = create_transformed_url(post['url'], "w-400,h-200,cm-pad_resize,bg-blurred")
+            st.video(uniform_video_url, width=300)
+            st.caption(caption)
 
-            st.markdown("")  # Space between posts
-    else:
-        st.error("Failed to load feed")
+        st.markdown("")  # Space between posts
+
+    if st.session_state.feed_has_more:
+        if st.button("Load more", use_container_width=True):
+            load_more_posts()
+            st.rerun()
 
 
 # Main app logic
@@ -166,6 +198,7 @@ else:
     if st.sidebar.button("Logout"):
         st.session_state.user = None
         st.session_state.token = None
+        reset_feed()
         st.rerun()
 
     st.sidebar.markdown("---")

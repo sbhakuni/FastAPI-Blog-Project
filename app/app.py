@@ -1,5 +1,5 @@
 from typing import Optional
-from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Depends
+from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Depends, Query
 from fastapi.responses import JSONResponse
 from app.schema import PostCreate, PostResponse, UserCreate, UserRead, UserUpdate
 from app.db import Post, create_db_and_tables, get_async_session, User
@@ -94,35 +94,43 @@ async def upload_file(
 
 @app.get("/feed")
 async def get_feed(
+    limit: int = Query(10, ge=1, le=50),
+    offset: int = Query(0, ge=0),
     user: User = Depends(current_active_user),
     session: AsyncSession = Depends(get_async_session)
 ):
     result = await session.execute(
-        select(Post).order_by(Post.created_at.desc())
+        select(Post)
+        .order_by(Post.created_at.desc(), Post.id.desc())  # id breaks ties for stable paging
+        .offset(offset)
+        .limit(limit + 1)  # one extra row signals another page exists
     )
-    posts = [row[0] for row in result.all()]
+    page = result.scalars().all()
+    has_more = len(page) > limit
+    page = page[:limit]
 
-    result = await session.execute(select(User))
-    users = [row[0] for row in result.all()]
-    user_dict = {str(u.id): u.email for u in users}
+    # SQL join fails: posts.user_id and user.id are stored in different UUID formats in SQLite
+    user_ids = {post.user_id for post in page}
+    result = await session.execute(select(User).where(User.id.in_(user_ids)))
+    emails = {u.id: u.email for u in result.scalars().all()}
+    rows = [(post, emails.get(post.user_id, "Unknown")) for post in page]
 
-    posts_data = []
-    for post in posts:
-        posts_data.append(
-            {
-                "id": str(post.id),
-                "user_id": str(post.user_id),
-                "caption": post.caption,
-                "url": post.url,
-                "file_type": post.file_type,
-                "file_name": post.file_name,
-                "created_at": post.created_at.isoformat(),
-                "is_owner": post.user_id == user.id,
-                "email": user_dict.get(str(post.user_id), "Unknown")
-            }
-        )
+    posts_data = [
+        {
+            "id": str(post.id),
+            "user_id": str(post.user_id),
+            "caption": post.caption,
+            "url": post.url,
+            "file_type": post.file_type,
+            "file_name": post.file_name,
+            "created_at": post.created_at.isoformat(),
+            "is_owner": post.user_id == user.id,
+            "email": email,
+        }
+        for post, email in rows
+    ]
 
-    return {"posts": posts_data}
+    return {"posts": posts_data, "has_more": has_more, "next_offset": offset + len(rows)}
 
 
 @app.delete("/posts/{post_id}")
