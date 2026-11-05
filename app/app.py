@@ -88,6 +88,10 @@ async def upload_file(
             await session.commit()
             await session.refresh(post)
             return post
+
+        raise HTTPException(status_code=502, detail="Upload to ImageKit failed")
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
     finally:

@@ -19,8 +19,54 @@ def get_headers():
     return {}
 
 
+API_URL = "http://localhost:8000"
+
+ERROR_MESSAGES = {
+    "LOGIN_BAD_CREDENTIALS": "Invalid email or password.",
+    "REGISTER_USER_ALREADY_EXISTS": "An account with this email already exists. Try logging in.",
+}
+
+
+def api(method, path, timeout=30, **kwargs):
+    """Send a request to the backend; returns None (after showing an error) if it is unreachable."""
+    try:
+        response = requests.request(method, f"{API_URL}{path}", headers=get_headers(), timeout=timeout, **kwargs)
+    except requests.exceptions.ConnectionError:
+        st.error("Can't reach the server. Make sure the backend is running on port 8000.")
+        return None
+    except requests.exceptions.Timeout:
+        st.error("The server took too long to respond. Please try again.")
+        return None
+
+    if response.status_code == 401 and st.session_state.token:
+        st.session_state.token = None
+        st.session_state.user = None
+        st.session_state.notice = "Your session expired. Please log in again."
+        st.rerun()
+    return response
+
+
+def error_detail(response, default):
+    """Turn a FastAPI error response into a readable message."""
+    try:
+        detail = response.json().get("detail")
+    except (ValueError, AttributeError):
+        return default
+    if isinstance(detail, str):
+        return ERROR_MESSAGES.get(detail, detail)
+    if isinstance(detail, dict):  # fastapi-users, e.g. weak password
+        return detail.get("reason") or ERROR_MESSAGES.get(detail.get("code"), default)
+    if isinstance(detail, list):  # 422 validation errors
+        return "; ".join(e.get("msg", "") for e in detail) or default
+    return default
+
+
 def login_page():
     st.title("🚀 Welcome to Simple Social")
+
+    notice = st.session_state.pop("notice", None)
+    if notice:
+        st.warning(notice)
 
     # Simple form with two buttons
     email = st.text_input("Email:")
@@ -33,33 +79,35 @@ def login_page():
             if st.button("Login", type="primary", use_container_width=True):
                 # Login using FastAPI Users JWT endpoint
                 login_data = {"username": email, "password": password}
-                response = requests.post("http://localhost:8000/auth/jwt/login", data=login_data)
+                response = api("POST", "/auth/jwt/login", data=login_data)
 
-                if response.status_code == 200:
-                    token_data = response.json()
-                    st.session_state.token = token_data["access_token"]
+                if response is not None:
+                    if response.status_code == 200:
+                        token_data = response.json()
+                        st.session_state.token = token_data["access_token"]
 
-                    # Get user info
-                    user_response = requests.get("http://localhost:8000/users/me", headers=get_headers())
-                    if user_response.status_code == 200:
-                        st.session_state.user = user_response.json()
-                        st.rerun()
+                        # Get user info
+                        user_response = api("GET", "/users/me")
+                        if user_response is not None:
+                            if user_response.status_code == 200:
+                                st.session_state.user = user_response.json()
+                                st.rerun()
+                            else:
+                                st.error(error_detail(user_response, "Failed to get user info."))
                     else:
-                        st.error("Failed to get user info")
-                else:
-                    st.error("Invalid email or password!")
+                        st.error(error_detail(response, "Login failed."))
 
         with col2:
             if st.button("Sign Up", type="secondary", use_container_width=True):
                 # Register using FastAPI Users
                 signup_data = {"email": email, "password": password}
-                response = requests.post("http://localhost:8000/auth/register", json=signup_data)
+                response = api("POST", "/auth/register", json=signup_data)
 
-                if response.status_code == 201:
-                    st.success("Account created! Click Login now.")
-                else:
-                    error_detail = response.json().get("detail", "Registration failed")
-                    st.error(f"Registration failed: {error_detail}")
+                if response is not None:
+                    if response.status_code == 201:
+                        st.success("Account created! Click Login now.")
+                    else:
+                        st.error(error_detail(response, "Registration failed."))
     else:
         st.info("Enter your email and password above")
 
@@ -74,14 +122,15 @@ def upload_page():
         with st.spinner("Uploading..."):
             files = {"file": (uploaded_file.name, uploaded_file.getvalue(), uploaded_file.type)}
             data = {"caption": caption}
-            response = requests.post("http://localhost:8000/upload", files=files, data=data, headers=get_headers())
+            response = api("POST", "/upload", files=files, data=data, timeout=300)
 
-            if response.status_code == 200:
-                st.success("Posted!")
-                reset_feed()
-                st.rerun()
-            else:
-                st.error("Upload failed!")
+            if response is not None:
+                if response.status_code == 200:
+                    st.success("Posted!")
+                    reset_feed()
+                    st.rerun()
+                else:
+                    st.error(error_detail(response, "Upload failed."))
 
 
 def encode_text_for_overlay(text):
@@ -122,19 +171,18 @@ def reset_feed():
 
 
 def load_more_posts():
-    response = requests.get(
-        "http://localhost:8000/feed",
-        params={"limit": PAGE_SIZE, "offset": st.session_state.feed_offset},
-        headers=get_headers(),
-    )
+    """Fetch the next page; returns False (with the error shown) so the caller can stop and retry later."""
+    response = api("GET", "/feed", params={"limit": PAGE_SIZE, "offset": st.session_state.feed_offset})
+    if response is None:
+        return False
     if response.status_code != 200:
-        st.error("Failed to load feed")
-        st.session_state.feed_has_more = False
-        return
+        st.error(error_detail(response, "Failed to load feed."))
+        return False
     data = response.json()
     st.session_state.feed_posts.extend(data["posts"])
     st.session_state.feed_offset = data["next_offset"]
     st.session_state.feed_has_more = data["has_more"]
+    return True
 
 
 def feed_page():
@@ -143,7 +191,8 @@ def feed_page():
     if "feed_posts" not in st.session_state:
         reset_feed()
     if not st.session_state.feed_posts and st.session_state.feed_has_more:
-        load_more_posts()
+        if not load_more_posts():
+            return
 
     posts = st.session_state.feed_posts
     if not posts:
@@ -161,13 +210,14 @@ def feed_page():
             if post.get('is_owner', False):
                 if st.button("🗑️", key=f"delete_{post['id']}", help="Delete post"):
                     # Delete the post
-                    response = requests.delete(f"http://localhost:8000/posts/{post['id']}", headers=get_headers())
-                    if response.status_code == 200:
-                        st.success("Post deleted!")
-                        reset_feed()
-                        st.rerun()
-                    else:
-                        st.error("Failed to delete post!")
+                    response = api("DELETE", f"/posts/{post['id']}")
+                    if response is not None:
+                        if response.status_code == 200:
+                            st.success("Post deleted!")
+                            reset_feed()
+                            st.rerun()
+                        else:
+                            st.error(error_detail(response, "Failed to delete post."))
 
         # Uniform media display with caption overlay
         caption = post.get('caption', '')
@@ -184,8 +234,8 @@ def feed_page():
 
     if st.session_state.feed_has_more:
         if st.button("Load more", use_container_width=True):
-            load_more_posts()
-            st.rerun()
+            if load_more_posts():
+                st.rerun()
 
 
 # Main app logic
