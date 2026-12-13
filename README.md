@@ -58,6 +58,7 @@ Interactive API docs are available at `http://localhost:8000/docs` while the bac
 
 - **Pagination:** `/feed` fetches `limit + 1` rows to learn whether another page exists without a separate `COUNT` query. Ordering by `created_at` then `id` keeps pages stable when posts share a timestamp.
 - **Ownership checks:** the server decides `is_owner` and enforces it on delete. The UI is never trusted.
+- **Upload validation:** the server rejects unsupported content types (415) and files over 50 MB (413), streaming the file in chunks so oversized uploads are stopped early. The blocking ImageKit call runs in a worker thread so it does not stall other requests.
 - **Failure handling on upload:** if ImageKit does not return 200, the API responds with 502 and no database row is created. Temporary files are always removed.
 - **Delete order:** the ImageKit file is deleted first, so a failed delete does not leave an orphaned file. A file that is already missing (404) is treated as deleted.
 - **Secrets:** all keys come from environment variables loaded from `.env`.
@@ -121,7 +122,5 @@ The database tables are created automatically on first start.
 ## Known limitations and roadmap
 
 - No automated tests yet.
-- Uploads are validated by file type in the UI only. Server-side size and content-type limits are planned.
-- The ImageKit upload call is synchronous and should move to a worker thread.
 - SQLite is used for simplicity. Switching to PostgreSQL only needs a different `DATABASE_URL` and a migration tool such as Alembic.
 - Planned: edit captions, likes and comments, Docker setup, CI.

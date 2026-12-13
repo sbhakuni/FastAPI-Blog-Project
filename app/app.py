@@ -11,11 +11,21 @@ from app.images import imagekit
 from imagekitio.models.UploadFileRequestOptions import UploadFileRequestOptions
 from imagekitio.exceptions.UnknownException import UnknownException
 import asyncio
-import shutil
 import os
 import tempfile
 from uuid import UUID
 from app.users import auth_backend, current_active_user, fastapi_users
+
+ALLOWED_CONTENT_TYPES = {
+    "image/png",
+    "image/jpeg",
+    "video/mp4",
+    "video/quicktime",
+    "video/x-msvideo",
+    "video/x-matroska",
+    "video/webm",
+}
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 
 
 @asynccontextmanager
@@ -56,6 +66,9 @@ async def upload_file(
     user: User = Depends(current_active_user),
     session: AsyncSession = Depends(get_async_session)
 ):
+    if file.content_type not in ALLOWED_CONTENT_TYPES:
+        raise HTTPException(status_code=415, detail="Unsupported file type. Upload a PNG, JPG, MP4, MOV, AVI, MKV or WebM file.")
+
     temp_file_path = None
     try:
         with tempfile.NamedTemporaryFile(
@@ -63,15 +76,25 @@ async def upload_file(
             suffix=os.path.splitext(file.filename)[1]
         ) as temp_file:
             temp_file_path = temp_file.name
-            shutil.copyfileobj(file.file, temp_file)
-        upload_result = imagekit.upload_file(
-            file=open(temp_file_path, "rb"),
-            file_name=file.filename,
-            options=UploadFileRequestOptions(
-                use_unique_file_name=True,
-                tags=["backend-upload"]
-            )
-        )
+            size = 0
+            while chunk := await file.read(1024 * 1024):
+                size += len(chunk)
+                if size > MAX_UPLOAD_BYTES:
+                    raise HTTPException(status_code=413, detail=f"File too large. The limit is {MAX_UPLOAD_BYTES // (1024 * 1024)} MB.")
+                temp_file.write(chunk)
+
+        def send_to_imagekit():
+            with open(temp_file_path, "rb") as f:
+                return imagekit.upload_file(
+                    file=f,
+                    file_name=file.filename,
+                    options=UploadFileRequestOptions(
+                        use_unique_file_name=True,
+                        tags=["backend-upload"]
+                    )
+                )
+
+        upload_result = await asyncio.to_thread(send_to_imagekit)
 
         if upload_result.response_metadata.http_status_code == 200:
                     
